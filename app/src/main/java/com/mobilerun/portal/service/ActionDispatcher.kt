@@ -75,6 +75,10 @@ class ActionDispatcher(
         }
         return when (val method = normalized) {
             "tap" -> {
+                // A missing or misspelled coordinate used to tap (0,0) silently.
+                if (!params.has("x") || !params.has("y")) {
+                    return ApiResponse.Error("Missing required params: 'x' and 'y'")
+                }
                 val x = params.optInt("x", 0)
                 val y = params.optInt("y", 0)
                 apiHandler.performTap(x, y)
