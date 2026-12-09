@@ -9,6 +9,9 @@ class SmsPartRateLimiter(
     /** One send's parts in the window; refunding it removes exactly this entry. */
     class Acquisition internal constructor(internal val at: Long, internal val parts: Int)
 
+    // kotlin.collections.ArrayDeque: use add()/add(0, x)/removeAt(0). With compileSdk 35,
+    // addFirst/addLast/removeFirst clash with java.util.List's new Android 15 methods
+    // (unresolved at compile time, or NoSuchMethodError on Android 14 and older).
     private val entries = ArrayDeque<Acquisition>()
 
     /** Null past the cap. */
@@ -16,13 +19,13 @@ class SmsPartRateLimiter(
     fun tryAcquire(parts: Int): Acquisition? {
         prune()
         if (usedLocked() + parts > maxParts) return null
-        return Acquisition(clock(), parts).also { entries.addLast(it) }
+        return Acquisition(clock(), parts).also { entries.add(it) }
     }
 
     @Synchronized
     fun record(parts: Int) {
         prune()
-        entries.addLast(Acquisition(clock(), parts))
+        entries.add(Acquisition(clock(), parts))
     }
 
     /** Returns the parts of a tryAcquire whose send never started. */
@@ -41,7 +44,7 @@ class SmsPartRateLimiter(
 
     private fun prune() {
         val cutoff = clock() - windowMs
-        while (entries.isNotEmpty() && entries.first().at <= cutoff) entries.removeFirst()
+        while (entries.isNotEmpty() && entries.first().at <= cutoff) entries.removeAt(0)
     }
 
     companion object {

@@ -23,12 +23,15 @@ data class TriggerQueueEntry(
 
 class TriggerBusyQueue(private val maxSize: Int = 20) {
     private val lock = Any()
+    // kotlin.collections.ArrayDeque: use add()/add(0, x)/removeAt(0). With compileSdk 35,
+    // addFirst/addLast/removeFirst clash with java.util.List's new Android 15 methods
+    // (unresolved at compile time, or NoSuchMethodError on Android 14 and older).
     private val entries: ArrayDeque<TriggerQueueEntry> = ArrayDeque()
 
     fun enqueue(entry: TriggerQueueEntry): Boolean {
         synchronized(lock) {
             if (entries.size >= maxSize) return false
-            entries.addLast(entry)
+            entries.add(entry)
             return true
         }
     }
@@ -41,7 +44,7 @@ class TriggerBusyQueue(private val maxSize: Int = 20) {
 
     fun pushFront(entry: TriggerQueueEntry) {
         synchronized(lock) {
-            entries.addFirst(entry)
+            entries.add(0, entry)
         }
     }
 
