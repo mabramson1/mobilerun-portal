@@ -80,10 +80,21 @@ jobs:
           chmod +x gradlew
           VERSION_ARGS=(-PversionName="${{ steps.version.outputs.VERSION_NAME }}" -PversionCode="${{ steps.version.outputs.VERSION_CODE }}")
           if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
-            ./gradlew assembleRelease --no-daemon "${VERSION_ARGS[@]}"
+            TASK=assembleRelease
           else
-            ./gradlew assembleDebug --no-daemon "${VERSION_ARGS[@]}"
+            TASK=assembleDebug
           fi
+          ./gradlew "${TASK}" --no-daemon "${VERSION_ARGS[@]}" 2>&1 | tee build.log
+
+      - name: Report build errors
+        if: failure()
+        run: |
+          # Surface compiler/Gradle errors as an annotation so they can be read
+          # from the checks API without opening the job log.
+          [[ -f build.log ]] || exit 0
+          MSG="$(grep -E '^e: |error:|What went wrong|^> |FAILED' -A3 build.log | head -80)"
+          MSG="${MSG//'%'/'%25'}"; MSG="${MSG//$'\r'/'%0D'}"; MSG="${MSG//$'\n'/'%0A'}"
+          echo "::error title=Gradle build failed::${MSG}"
 
       - name: Collect APK
         id: apk
