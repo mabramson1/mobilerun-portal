@@ -1596,19 +1596,26 @@ class ApiHandler(
         expectedSizeBytes: Long,
     ): Long {
         val writeSize = if (expectedSizeBytes > 0) expectedSizeBytes else -1L
-        val out = session.openWrite(entryName, 0, writeSize)
         var totalBytes = 0L
-        apkStream.use { rawInput ->
-            val input = SizeLimitedInputStream(rawInput, MAX_APK_BYTES)
-            val buffer = ByteArray(65536)
-            var c: Int
-            while (input.read(buffer).also { c = it } != -1) {
-                out.write(buffer, 0, c)
-                totalBytes += c
+        try {
+            session.openWrite(entryName, 0, writeSize).use { out ->
+                apkStream.use { rawInput ->
+                    val input = SizeLimitedInputStream(rawInput, MAX_APK_BYTES)
+                    val buffer = ByteArray(65536)
+                    var c: Int
+                    while (input.read(buffer).also { c = it } != -1) {
+                        out.write(buffer, 0, c)
+                        totalBytes += c
+                    }
+                }
+                session.fsync(out)
             }
+        } catch (t: Throwable) {
+            // Without abandon(), a failed download leaves up to MAX_APK_BYTES
+            // staged and counts against the per-app session limit.
+            runCatching { session.abandon() }
+            throw t
         }
-        session.fsync(out)
-        out.close()
         return totalBytes
     }
 
@@ -1662,6 +1669,7 @@ class ApiHandler(
                         try {
                             AutoAcceptGate.armInstall()
                             context.startActivity(confirmationIntent)
+                            confirmationLaunched = true
                         } catch (e: Exception) {
                             errorMsg = "Failed to launch install confirmation: ${e.message}"
                             latch.countDown()
