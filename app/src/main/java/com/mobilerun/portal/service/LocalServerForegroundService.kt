@@ -56,7 +56,7 @@ class LocalServerForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(NOTIFICATION_ID, buildNotification())
+        LongRunningForegroundService.startForeground(this, NOTIFICATION_ID, buildNotification())
         if (intent?.action == ACTION_STOP) stopSelf(startId)
         // The AccessibilityService restarts this when it starts a server again.
         return START_NOT_STICKY

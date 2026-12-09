@@ -1544,6 +1544,7 @@ class ApiHandler(
         apkStream: InputStream,
         hideOverlay: Boolean = false,
         expectedSizeBytes: Long = -1L,
+        allowAutoAccept: Boolean = true,
     ): ApiResponse {
         return try {
             if (!context.packageManager.canRequestPackageInstalls()) {
@@ -1581,7 +1582,7 @@ class ApiHandler(
             session.use {
                 val totalBytes = writeApkToSession(it, "base_apk", apkStream, expectedSizeBytes)
                 Log.i("ApiHandler", "Written $totalBytes decoded bytes to install session")
-                commitInstallSession(sessionId, it, hideOverlay)
+                commitInstallSession(sessionId, it, hideOverlay, allowAutoAccept)
             }
         } catch (e: Exception) {
             Log.e("ApiHandler", "Install failed", e)
@@ -1619,10 +1620,16 @@ class ApiHandler(
         return totalBytes
     }
 
+    /**
+     * [allowAutoAccept] false leaves the system install dialog for a person to
+     * confirm. Used for APKs fetched over plain http, which anyone on the
+     * network path could have swapped.
+     */
     private fun commitInstallSession(
         sessionId: Int,
         session: PackageInstaller.Session,
         hideOverlay: Boolean,
+        allowAutoAccept: Boolean = true,
     ): ApiResponse {
         val latch = CountDownLatch(1)
         var success = false
@@ -1667,7 +1674,11 @@ class ApiHandler(
                     if (!confirmationLaunched) {
                         confirmationIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         try {
-                            AutoAcceptGate.armInstall()
+                            if (allowAutoAccept) {
+                                AutoAcceptGate.armInstall()
+                            } else {
+                                AutoAcceptGate.disarmInstall()
+                            }
                             context.startActivity(confirmationIntent)
                             confirmationLaunched = true
                         } catch (e: Exception) {
@@ -1903,9 +1914,17 @@ class ApiHandler(
             }
 
             Log.i("ApiHandler", "Written $totalBytes decoded bytes to install session")
-            return commitInstallSession(sessionId, it, hideOverlay)
+            return commitInstallSession(
+                sessionId,
+                it,
+                hideOverlay,
+                allowAutoAccept = urls.all { isHttpsUrl(it) },
+            )
         }
     }
+
+    private fun isHttpsUrl(url: String): Boolean =
+        url.trim().toUri().scheme?.lowercase() == "https"
 
     fun installFromUrls(urls: List<String>, hideOverlay: Boolean = false): ApiResponse {
         if (urls.isEmpty()) return ApiResponse.Error("No APK URLs provided")
@@ -2030,7 +2049,8 @@ class ApiHandler(
                                     installApp(
                                         stream,
                                         hideOverlay,
-                                        expectedSizeBytes = contentLength
+                                        expectedSizeBytes = contentLength,
+                                        allowAutoAccept = isHttpsUrl(urlString),
                                     )
                                 }
 
@@ -2399,7 +2419,7 @@ class ApiHandler(
             return ApiResponse.Error("Missing required param: 'path'")
         }
 
-        return fileOperations.readFile(path).fold(
+        return fileOperations.readFile(path, maxBytes = FileOperations.MAX_INLINE_READ_SIZE).fold(
             onSuccess = { data ->
                 ApiResponse.Binary(data)
             },

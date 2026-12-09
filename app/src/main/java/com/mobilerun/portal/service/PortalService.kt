@@ -75,7 +75,7 @@ class PortalService : Service(), ConfigManager.ConfigChangeListener {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .build()
-        startForeground(NOTIFICATION_ID, notification)
+        LongRunningForegroundService.startForeground(this, NOTIFICATION_ID, notification)
 
         startSocketServerIfEnabled()
         startWebSocketServerIfEnabled()

@@ -10,9 +10,7 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.content.pm.ServiceInfo
 import android.os.Binder
-import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -794,15 +792,7 @@ class ReverseConnectionService : Service() {
     private fun startForegroundNotification(deferred: Boolean): Boolean {
         return try {
             val notification = createNotification(deferred)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
+            LongRunningForegroundService.startForeground(this, NOTIFICATION_ID, notification)
             isForeground = true
             true
         } catch (e: Exception) {

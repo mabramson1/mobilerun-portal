@@ -79,6 +79,41 @@ class FileOperationsTest {
     }
 
     @Test
+    fun resolvePath_rejectsIdTxtInAnyCase() {
+        for (path in listOf("id.txt", "ID.TXT", "sub/Id.Txt")) {
+            try {
+                fileOperations.resolvePath(path)
+                fail("Expected SecurityException for $path")
+            } catch (error: SecurityException) {
+                assertEquals("Access to id.txt is not allowed", error.message)
+            }
+        }
+    }
+
+    @Test
+    fun resolvePath_allowsNamesThatOnlyContainIdTxt() {
+        assertEquals(
+            File(externalStorageDir, "valid.txt").canonicalPath,
+            fileOperations.resolvePath("valid.txt"),
+        )
+        assertEquals(
+            File(externalStorageDir, "id.txt.bak").canonicalPath,
+            fileOperations.resolvePath("id.txt.bak"),
+        )
+    }
+
+    @Test
+    fun readFile_rejectsFilesOverTheGivenLimit() {
+        File(externalStorageDir, "big.bin").writeBytes(ByteArray(2048))
+
+        val result = fileOperations.readFile("big.bin", maxBytes = 1024)
+
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(fileOperations.readFile("big.bin", maxBytes = 4096).isSuccess)
+    }
+
+    @Test
     fun listFiles_returnsFailureWhenLsExitsNonZero() {
         val relativePath = "downloads/restricted"
         File(externalStorageDir, relativePath).mkdirs()
