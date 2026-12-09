@@ -5,12 +5,12 @@ plugins {
 
 android {
     namespace = "com.mobilerun.portal"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.mobilerun.portal"
         minSdk = 26
-        targetSdk = 34
+        targetSdk = 35
         versionCode = (project.findProperty("versionCode") as String).toInt()
         versionName = project.findProperty("versionName") as String
 

@@ -102,7 +102,11 @@ class KeepAliveService : Service(), ConfigManager.ConfigChangeListener {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, createNotification())
+        com.mobilerun.portal.service.LongRunningForegroundService.startForeground(
+            this,
+            NOTIFICATION_ID,
+            createNotification(),
+        )
         instance = this
         val configManager = ConfigManager.getInstance(this)
         configManager.addListener(this)
