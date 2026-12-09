@@ -37,6 +37,7 @@ class FileOperations(
     companion object {
         private const val TAG = "FileOperations"
         private const val MAX_FILE_SIZE = 100 * 1024 * 1024L // 100MB limit
+        private const val PROTECTED_ID_FILE = "id.txt"
 
         private fun defaultListFilesCommandRunner(resolvedPath: String): ListFilesCommandResult {
             val process = Runtime.getRuntime().exec(arrayOf("ls", "-la", resolvedPath))
@@ -76,15 +77,19 @@ class FileOperations(
             throw SecurityException("Path contains '..' - path traversal not allowed")
         }
 
-        if (relativePath.contains("id.txt")) {
-            throw SecurityException("Access to id.txt is not allowed")
-        }
-
         val basePath = getBasePath()
         val cleanPath = relativePath.trimStart('/')
         val resolved = File(basePath, cleanPath).canonicalPath
 
-        if (!resolved.startsWith(basePath)) {
+        // Shared storage is case-insensitive, so match the file name ignoring
+        // case. Matching on the name (not a substring of the whole path) also
+        // stops blocking unrelated files such as "valid.txt".
+        if (File(resolved).name.equals(PROTECTED_ID_FILE, ignoreCase = true)) {
+            throw SecurityException("Access to id.txt is not allowed")
+        }
+
+        // Require a separator so "/sdcard-evil" does not pass as inside "/sdcard".
+        if (resolved != basePath && !resolved.startsWith(basePath.trimEnd('/') + File.separator)) {
             throw SecurityException("Resolved path escapes base directory")
         }
 

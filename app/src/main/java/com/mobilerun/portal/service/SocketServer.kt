@@ -28,12 +28,17 @@ class SocketServer(
         private const val HANDLER_POOL_SIZE = 8
         private const val HANDLER_QUEUE_CAPACITY = 32
         private const val CLIENT_SOCKET_TIMEOUT_MS = 15_000
+        // Whole request line + headers must arrive within this window.
+        private const val HEADER_READ_DEADLINE_MS = 10_000L
         private const val ACCEPT_TIMEOUT_MS = 1_000
         private const val HTTP_STATUS_OK = 200
         private const val HTTP_REASON_OK = "OK"
         private const val HTTP_STATUS_SERVICE_UNAVAILABLE = 503
         private const val HTTP_STATUS_BAD_REQUEST = 400
         private const val HTTP_STATUS_UNAUTHORIZED = 401
+        private const val HTTP_STATUS_METHOD_NOT_ALLOWED = 405
+        private const val HTTP_STATUS_REQUEST_TIMEOUT = 408
+        private const val HTTP_STATUS_HEADERS_TOO_LARGE = 431
         private const val HTTP_STATUS_PAYLOAD_TOO_LARGE = 413
         private const val AUTHORIZATION_HEADER_PREFIX = "Authorization:"
         private const val BEARER_PREFIX = "Bearer "
@@ -150,8 +155,21 @@ class SocketServer(
             clientSocket.use { socket ->
                 val inputStream = socket.getInputStream()
                 val outputStream = socket.getOutputStream()
+                val headerInput = DeadlineInputStream(
+                    input = inputStream,
+                    deadlineNanos = System.nanoTime() + HEADER_READ_DEADLINE_MS * 1_000_000L,
+                    socket = socket,
+                )
 
-                val requestLine = readHttpLine(inputStream)
+                val requestLine = try {
+                    readHttpLine(headerInput)
+                } catch (e: HttpLineTooLongException) {
+                    sendErrorResponse(outputStream, HTTP_STATUS_HEADERS_TOO_LARGE, "Request line too long")
+                    return
+                } catch (e: java.net.SocketTimeoutException) {
+                    sendErrorResponse(outputStream, HTTP_STATUS_REQUEST_TIMEOUT, "Request Timeout")
+                    return
+                }
                 if (requestLine == null) return
 
                 val parts = requestLine.split(" ")
@@ -166,11 +184,24 @@ class SocketServer(
 
                 var authToken: String? = null
 
-                // Consume headers
-                var line = readHttpLine(inputStream)
+                // Consume headers (bounded in count, line length and total time)
                 var contentLength = 0
-                
+                var headerLines = 0
+                var line = try {
+                    readHttpLine(headerInput)
+                } catch (e: HttpLineTooLongException) {
+                    sendErrorResponse(outputStream, HTTP_STATUS_HEADERS_TOO_LARGE, "Header line too long")
+                    return
+                } catch (e: java.net.SocketTimeoutException) {
+                    sendErrorResponse(outputStream, HTTP_STATUS_REQUEST_TIMEOUT, "Request Timeout")
+                    return
+                }
+
                 while (!line.isNullOrEmpty()) {
+                    if (++headerLines > MAX_HTTP_HEADER_LINES) {
+                        sendErrorResponse(outputStream, HTTP_STATUS_HEADERS_TOO_LARGE, "Too many headers")
+                        return
+                    }
                     if (line.startsWith(AUTHORIZATION_HEADER_PREFIX, ignoreCase = true)) {
                         authToken = line.substring(14).trim().removePrefix(BEARER_PREFIX).trim()
                     } else if (line.startsWith("Content-Length:", ignoreCase = true)) {
@@ -192,12 +223,22 @@ class SocketServer(
                             return
                         }
                     }
-                    line = readHttpLine(inputStream)
+                    line = try {
+                        readHttpLine(headerInput)
+                    } catch (e: HttpLineTooLongException) {
+                        sendErrorResponse(outputStream, HTTP_STATUS_HEADERS_TOO_LARGE, "Header line too long")
+                        return
+                    } catch (e: java.net.SocketTimeoutException) {
+                        sendErrorResponse(outputStream, HTTP_STATUS_REQUEST_TIMEOUT, "Request Timeout")
+                        return
+                    }
                 }
+                // Headers are in; the body gets the normal per-read timeout again.
+                try { socket.soTimeout = CLIENT_SOCKET_TIMEOUT_MS } catch (_: Exception) {}
 
                 // Validate Auth Token (Skip for ping, but safer to require for all because of ping attacks)
                 // For now, /ping without auth for easier connectivity checks
-                if (path != "/ping" && authToken != configManager.authToken) {
+                if (path != "/ping" && !AuthTokenMatcher.matches(authToken, configManager.authToken)) {
                     sendErrorResponse(outputStream, HTTP_STATUS_UNAUTHORIZED, UNAUTHORIZED)
                     return
                 }
@@ -221,9 +262,10 @@ class SocketServer(
                             maxPostBodyBytes,
                         )
                     }
-                    else -> sendHttpResponse(
+                    else -> sendErrorResponse(
                         outputStream,
-                        ApiResponse.Error("Method not allowed: $method").toJson(),
+                        HTTP_STATUS_METHOD_NOT_ALLOWED,
+                        "Method not allowed: $method",
                     )
                 }
             }
@@ -302,9 +344,11 @@ class SocketServer(
                 return
             }
 
-            // Convert ContentValues to JSONObject for Dispatcher
-            val values = try {
-                parsePostData(postData)
+            // JSON bodies go to the dispatcher as-is so nested objects and arrays
+            // (e.g. triggers/rules/save's "rule") survive; ContentValues would
+            // flatten them to strings. Form bodies still go through ContentValues.
+            val params = try {
+                parsePostParams(postData)
             } catch (e: Exception) {
                 sendErrorResponse(
                     outputStream,
@@ -312,11 +356,6 @@ class SocketServer(
                     "Invalid POST body",
                 )
                 return
-            }
-            val params = JSONObject()
-            values.keySet().forEach { key ->
-                val value = values.get(key)
-                params.put(key, value)
             }
 
             val response = actionDispatcher.dispatch(path, params, ActionDispatcher.Origin.HTTP)
@@ -353,6 +392,18 @@ class SocketServer(
         } catch (e: Exception) {
             Log.e(TAG, "Error sending Binary response", e)
         }
+    }
+
+    private fun parsePostParams(data: String): JSONObject {
+        if (data.trim().startsWith("{")) {
+            return parseJsonPostParams(data)
+        }
+        val values = parsePostData(data)
+        val params = JSONObject()
+        values.keySet().forEach { key ->
+            params.put(key, values.get(key))
+        }
+        return params
     }
 
     private fun parsePostData(data: String): ContentValues {

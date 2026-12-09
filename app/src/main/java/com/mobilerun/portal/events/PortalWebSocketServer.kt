@@ -75,7 +75,7 @@ class PortalWebSocketServer(
         }
 
         // Validate Token
-        if (token != configManager.authToken) {
+        if (!com.mobilerun.portal.service.AuthTokenMatcher.matches(token, configManager.authToken)) {
             Log.w(TAG, "Rejecting connection: Invalid or missing token")
             throw org.java_websocket.exceptions.InvalidDataException(
                 HTTP_UNAUTHORIZED_CODE,
