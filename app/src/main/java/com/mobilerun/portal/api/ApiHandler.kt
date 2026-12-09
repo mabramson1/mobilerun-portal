@@ -2419,7 +2419,7 @@ class ApiHandler(
             return ApiResponse.Error("Missing required param: 'path'")
         }
 
-        return fileOperations.readFile(path).fold(
+        return fileOperations.readFile(path, maxBytes = FileOperations.MAX_INLINE_READ_SIZE).fold(
             onSuccess = { data ->
                 ApiResponse.Binary(data)
             },

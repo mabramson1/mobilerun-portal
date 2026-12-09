@@ -39,6 +39,13 @@ class FileOperations(
         private const val MAX_FILE_SIZE = 100 * 1024 * 1024L // 100MB limit
         private const val PROTECTED_ID_FILE = "id.txt"
 
+        /**
+         * Largest file returned inline by files/download. The whole file is held in
+         * memory (and base64-encoded again over WebSocket), so 100 MB could run the
+         * app out of memory. Larger files go through files/push, which streams.
+         */
+        const val MAX_INLINE_READ_SIZE = 16 * 1024 * 1024L
+
         private fun defaultListFilesCommandRunner(resolvedPath: String): ListFilesCommandResult {
             val process = Runtime.getRuntime().exec(arrayOf("ls", "-la", resolvedPath))
             val stdout = process.inputStream.bufferedReader().use { it.readText() }
@@ -144,7 +151,7 @@ class FileOperations(
         }
     }
 
-    fun readFile(relativePath: String): Result<ByteArray> {
+    fun readFile(relativePath: String, maxBytes: Long = MAX_FILE_SIZE): Result<ByteArray> {
         fileAccessErrorProvider()?.let { return Result.failure(it) }
         return try {
             val resolvedPath = resolvePath(relativePath)
@@ -158,9 +165,11 @@ class FileOperations(
                 return Result.failure(IllegalArgumentException("Path is not a regular file"))
             }
 
-            if (file.length() > MAX_FILE_SIZE) {
+            if (file.length() > maxBytes) {
                 return Result.failure(
-                    IllegalArgumentException("File too large (max ${MAX_FILE_SIZE / 1024 / 1024}MB)")
+                    IllegalArgumentException(
+                        "File too large (max ${maxBytes / 1024 / 1024}MB); use files/push to send it to a URL",
+                    )
                 )
             }
 
@@ -323,7 +332,9 @@ class FileOperations(
             connection.requestMethod = "POST"
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/octet-stream")
-            connection.setRequestProperty("Content-Length", file.length().toString())
+            // Without a streaming mode HttpURLConnection buffers the whole body in
+            // memory before sending (up to MAX_FILE_SIZE); this also sets Content-Length.
+            connection.setFixedLengthStreamingMode(file.length())
             connection.connectTimeout = 30_000
             connection.readTimeout = 60_000
 
