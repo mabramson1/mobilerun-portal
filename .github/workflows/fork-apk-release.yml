@@ -1,21 +1,39 @@
 name: Fork APK Release
 
-# Builds a debug-signed APK and publishes it as a GitHub prerelease in this fork
-# on every push to a review/** branch, tagged fork-build-<run number>. Uses its
-# own tag prefix so the upstream release workflow (v* tags, which needs the
-# upstream keystore) is not run.
+# Builds an APK and publishes it as a GitHub release in this fork.
+#
+# - Pushes to main publish a full release plus latest.json, which the in-app
+#   updater reads (see updateFeedUrl in gradle.properties).
+# - Pushes to review/** branches publish a prerelease, so test builds never
+#   reach the updater.
+#
+# Signing: when the DROIDRUN_KEYSTORE_* secrets are set (see
+# scripts/setup-fork-signing.sh), the release variant is signed with that fixed
+# key, so each build installs over the previous one and keeps the app's data.
+# Without them it falls back to a debug build signed with the runner's
+# throwaway debug key, which won't install over a differently signed build.
+#
+# Tags use the fork-build-<run number> prefix so the upstream v* release
+# workflow (which needs the upstream keystore) never runs here.
 
 on:
   push:
     branches:
+      - main
       - 'review/**'
   workflow_dispatch:
+
+concurrency:
+  group: fork-apk-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   apk:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      PACKAGE_NAME: com.mobilerun.portal
     steps:
       - uses: actions/checkout@v4
 
@@ -26,34 +44,100 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      - name: Build debug APK
+      - name: Resolve version
+        id: version
         run: |
+          set -euo pipefail
+          BASE_NAME="$(grep '^versionName=' gradle.properties | cut -d= -f2-)"
+          # Above any upstream versionCode, and rising with every run so the
+          # updater (which compares versionCode) always sees the newest build.
+          echo "VERSION_CODE=$((1000000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+          echo "VERSION_NAME=${BASE_NAME}.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "TAG=fork-build-${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      - name: Decode signing key
+        id: signing
+        env:
+          DROIDRUN_KEYSTORE_BASE64: ${{ secrets.DROIDRUN_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${DROIDRUN_KEYSTORE_BASE64}" ]]; then
+            echo "${DROIDRUN_KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/keystore.jks"
+            echo "DROIDRUN_KEYSTORE_PATH=${RUNNER_TEMP}/keystore.jks" >> "${GITHUB_ENV}"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::DROIDRUN_KEYSTORE_* secrets not set; building a debug-signed APK."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build APK
+        env:
+          DROIDRUN_KEYSTORE_PASSWORD: ${{ secrets.DROIDRUN_KEYSTORE_PASSWORD }}
+          DROIDRUN_KEYSTORE_KEY_ALIAS: ${{ secrets.DROIDRUN_KEYSTORE_KEY_ALIAS }}
+          DROIDRUN_KEYSTORE_KEY_PASSWORD: ${{ secrets.DROIDRUN_KEYSTORE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          VERSION_ARGS=(-PversionName="${{ steps.version.outputs.VERSION_NAME }}" -PversionCode="${{ steps.version.outputs.VERSION_CODE }}")
+          if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
+            ./gradlew assembleRelease --no-daemon "${VERSION_ARGS[@]}"
+          else
+            ./gradlew assembleDebug --no-daemon "${VERSION_ARGS[@]}"
+          fi
 
       - name: Collect APK
         id: apk
         run: |
           set -euo pipefail
-          SRC="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n1)"
+          if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
+            SRC="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n1)"
+            KIND="signed"
+          else
+            SRC="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n1)"
+            KIND="debug"
+          fi
           [[ -n "${SRC}" ]]
-          VERSION_NAME="$(grep '^versionName=' gradle.properties | cut -d= -f2-)"
-          OUT="mobilerun-portal-${VERSION_NAME}-fork-build-${GITHUB_RUN_NUMBER}-debug.apk"
+          OUT="mobilerun-portal-${{ steps.version.outputs.VERSION_NAME }}-${KIND}.apk"
           cp "${SRC}" "${OUT}"
-          sha256sum "${OUT}" | tee "${OUT}.sha256"
+
+          BUILD_TOOLS_DIR="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n1)"
+          "${BUILD_TOOLS_DIR}/apksigner" verify --print-certs "${OUT}" | tee signing-cert.txt
+
+          SHA256="$(sha256sum "${OUT}" | awk '{print $1}')"
+          echo "${SHA256}  ${OUT}" > "${OUT}.sha256"
           echo "file=${OUT}" >> "${GITHUB_OUTPUT}"
+          echo "sha256=${SHA256}" >> "${GITHUB_OUTPUT}"
+          echo "kind=${KIND}" >> "${GITHUB_OUTPUT}"
+
+      - name: Write update feed
+        if: github.ref == 'refs/heads/main' && steps.signing.outputs.signed == 'true'
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.version.outputs.TAG }}"
+          FILE="${{ steps.apk.outputs.file }}"
+          cat > latest.json <<JSON
+          {
+            "version": "${{ steps.version.outputs.VERSION_NAME }}",
+            "versionCode": ${{ steps.version.outputs.VERSION_CODE }},
+            "packageName": "${PACKAGE_NAME}",
+            "apkUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${FILE}",
+            "sha256": "${{ steps.apk.outputs.sha256 }}"
+          }
+          JSON
+          cat latest.json
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: fork-build-${{ github.run_number }}
+          tag_name: ${{ steps.version.outputs.TAG }}
           target_commitish: ${{ github.sha }}
-          name: fork-build-${{ github.run_number }} (debug-signed)
-          prerelease: true
+          name: ${{ steps.version.outputs.VERSION_NAME }} (${{ steps.apk.outputs.kind }}, ${{ github.ref_name }})
+          prerelease: ${{ github.ref != 'refs/heads/main' || steps.signing.outputs.signed != 'true' }}
+          make_latest: ${{ github.ref == 'refs/heads/main' && steps.signing.outputs.signed == 'true' }}
           body: |
-            Debug-signed build of commit ${{ github.sha }} from this fork.
-            It can't install over the official Mobilerun Portal (different signing key);
-            uninstall that first.
+            Build of commit ${{ github.sha }} from branch ${{ github.ref_name }}.
+            Signing: ${{ steps.apk.outputs.kind }}. A debug build can't install over a signed one or the official Mobilerun Portal; uninstall first.
           files: |
             ${{ steps.apk.outputs.file }}
             ${{ steps.apk.outputs.file }}.sha256
+            ${{ (github.ref == 'refs/heads/main' && steps.signing.outputs.signed == 'true') && 'latest.json' || '' }}
