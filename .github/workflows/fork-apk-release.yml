@@ -1,0 +1,59 @@
+name: Fork APK Release
+
+# Builds a debug-signed APK and publishes it as a GitHub prerelease in this fork
+# on every push to a review/** branch, tagged fork-build-<run number>. Uses its
+# own tag prefix so the upstream release workflow (v* tags, which needs the
+# upstream keystore) is not run.
+
+on:
+  push:
+    branches:
+      - 'review/**'
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: gradle
+
+      - name: Build debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Collect APK
+        id: apk
+        run: |
+          set -euo pipefail
+          SRC="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n1)"
+          [[ -n "${SRC}" ]]
+          VERSION_NAME="$(grep '^versionName=' gradle.properties | cut -d= -f2-)"
+          OUT="mobilerun-portal-${VERSION_NAME}-fork-build-${GITHUB_RUN_NUMBER}-debug.apk"
+          cp "${SRC}" "${OUT}"
+          sha256sum "${OUT}" | tee "${OUT}.sha256"
+          echo "file=${OUT}" >> "${GITHUB_OUTPUT}"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: fork-build-${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: fork-build-${{ github.run_number }} (debug-signed)
+          prerelease: true
+          body: |
+            Debug-signed build of commit ${{ github.sha }} from this fork.
+            It can't install over the official Mobilerun Portal (different signing key);
+            uninstall that first.
+          files: |
+            ${{ steps.apk.outputs.file }}
+            ${{ steps.apk.outputs.file }}.sha256
